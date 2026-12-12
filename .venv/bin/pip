@@ -1,4 +1,4 @@
-#!/Users/raduconstantinescu/Desktop/Automatica/SR/DineMatch/.venv/bin/python3
+#!/mnt/c/Users/alexa/Desktop/MASTER/SR/DineMatch/.venv/bin/python3.14
 # -*- coding: utf-8 -*-
 import re
 import sys
