@@ -55,6 +55,7 @@ def send_items():
     df = df.fillna({
         'Restaurant Name': 'Unknown',
         'City': 'Unknown',
+        'Address': 'Unknown',
         'Locality': 'Unknown',
         'Cuisines': 'Unknown',
         'Average Cost for two': 0,
@@ -64,6 +65,7 @@ def send_items():
         'Votes': 0,
         'Has Table booking': 'No',
         'Has Online delivery': 'No',
+        'Country Code': 0,
     })
 
     print(f"Se trimit {len(df)} restaurante in Recombee...")
@@ -80,10 +82,8 @@ def send_items():
         properties = {
             "Restaurant_Name": str(row['Restaurant Name']).strip(),
             "City": str(row['City']).strip(),
+            "Address": str(row['Address']).strip(),
             "Locality": str(row['Locality']).strip(),
-            # Daca ai definit 'Cuisines' ca tip 'set', foloseste parse_cuisines(...).
-            # Daca a ramas tip 'string' din rularea anterioara, inlocuieste linia de mai jos cu:
-            # "Cuisines": str(row['Cuisines']).strip(),
             "Cuisines": parse_cuisines(row['Cuisines']),
             "Average_Cost_for_two": int(row['Average Cost for two']),
             "Currency": str(row['Currency']).strip(),
@@ -92,6 +92,7 @@ def send_items():
             "Votes": int(row['Votes']),
             "Has_Table_booking": parse_bool(row['Has Table booking']),
             "Has_Online_delivery": parse_bool(row['Has Online delivery']),
+            "Country_Code": int(row['Country Code']),
         }
 
         requests.append(SetItemValues(item_id, properties, cascade_create=True))
