@@ -34,7 +34,7 @@ const state = {
   meta: null,
   users: {},
   user: "user_1",
-  filters: { city: "New Delhi", cuisine: "Toate", price: 2, booking: false, delivery: false },
+  filters: { city: "New Delhi", cuisine: "Toate", price: 2, booking: false, delivery: false, discovery: false },
   scenario: null,
   recommId: null,
   items: [],
@@ -113,7 +113,7 @@ function setUser(id, applyPreset = true) {
   state.liked.clear();
   const u = state.users[id];
   if (applyPreset && u) {
-    state.filters = { city: u.city, price: u.price, booking: u.booking, delivery: u.delivery, cuisine: "Toate" };
+    state.filters = { city: u.city, price: u.price, booking: u.booking, delivery: u.delivery, cuisine: "Toate", discovery: state.filters.discovery };
   }
   renderUser();
   renderFilters();
@@ -133,6 +133,7 @@ function renderFilters() {
   $("#priceSeg").innerHTML = segmentedHTML(f.price);
   $("#bookingToggle").setAttribute("aria-pressed", f.booking);
   $("#deliveryToggle").setAttribute("aria-pressed", f.delivery);
+  $("#discoveryToggle").setAttribute("aria-pressed", Boolean(f.discovery));
   $("#cuisineRow").innerHTML = ["Toate", ...state.meta.cuisines].map((c) =>
     `<button class="chip ${c === f.cuisine ? "on" : ""}" data-c="${esc(c)}">${CUISINE_ICON[c] || "🍽️"} ${esc(c)}</button>`).join("");
   document.querySelectorAll(".scenario").forEach((el) => el.classList.toggle("active", el.dataset.id === state.scenario));
@@ -219,7 +220,7 @@ async function load() {
   renderSkeleton();
   $("#techUser").textContent = state.user;
   try {
-    const data = await api("/api/recommend", { user: state.user, filters: state.filters, count: 9 });
+    const data = await api("/api/recommend", { user: state.user, filters: state.filters, count: 9, discovery: state.filters.discovery });
     if (seq !== state.reqSeq) return;
     state.items = (data.items || []).map((it) => ({
       ...it,
@@ -230,6 +231,7 @@ async function load() {
     }));
     state.recommId = data.recommId;
     $("#techReql").textContent = data.reql;
+    $("#techDiscovery").textContent = data.discovery ? "activ (diversity 0.7 · rotation 0.8)" : "inactiv";
     $("#techRecomm").textContent = data.recommId || "—";
     renderResults();
   } catch (e) {
@@ -336,6 +338,7 @@ function bind() {
   });
   $("#bookingToggle").addEventListener("click", () => changeFilter({ booking: !state.filters.booking }));
   $("#deliveryToggle").addEventListener("click", () => changeFilter({ delivery: !state.filters.delivery }));
+  $("#discoveryToggle").addEventListener("click", () => changeFilter({ discovery: !state.filters.discovery }));
   $("#cuisineRow").addEventListener("click", (e) => {
     const b = e.target.closest("[data-c]"); if (b) changeFilter({ cuisine: b.dataset.c });
   });

@@ -1,13 +1,3 @@
-"""
-DineMatch — server web (Flask) peste Recombee.
-
-Pornire:
-    pip install -r requirements.txt
-    python server.py
-
-Aplicația se deschide automat în browser la http://localhost:5000
-"""
-
 import os
 import re
 import shutil
@@ -33,7 +23,7 @@ PRIVATE_TOKEN = os.getenv(
     "RECOMBEE_PRIVATE_TOKEN",
     "REDACTED",
 )
-PORT = int(os.getenv("PORT", "5000"))
+PORT = int(os.getenv("PORT", "5050"))
 
 client = RecombeeClient(DB_NAME, PRIVATE_TOKEN, region=Region.EU_WEST)
 
@@ -191,10 +181,20 @@ def recommend():
     user = data.get("user") or "user_1"
     filters = data.get("filters") or {}
     count = max(1, min(int(data.get("count", 9)), 30))
+    discovery = bool(data.get("discovery"))
     reql = build_reql(filters)
+
+    # Modul "descoperire" scoate la suprafață restaurantele din long tail:
+    # diversity crește varietatea rezultatelor, iar rotation_rate penalizează
+    # itemii deja afișați recent utilizatorului, reducând dominația celor populare.
+    extra = {}
+    if discovery:
+        extra = {"diversity": 0.7, "rotation_rate": 0.8, "rotation_time": 3600}
+
     try:
         resp = client.send(RecommendItemsToUser(
             user, count, filter=reql, return_properties=True, cascade_create=True,
+            **extra,
         ))
     except APIException as e:
         return api_error(e)
@@ -217,7 +217,10 @@ def recommend():
             "booking": bool(p.get("Has_Table_booking")),
             "delivery": bool(p.get("Has_Online_delivery")),
         })
-    return jsonify({"recommId": resp.get("recommId"), "reql": reql, "items": items})
+    return jsonify({
+        "recommId": resp.get("recommId"), "reql": reql,
+        "discovery": discovery, "items": items,
+    })
 
 
 def _interaction(kind):
