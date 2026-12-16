@@ -9,13 +9,18 @@ from flask import Flask, jsonify, request, send_from_directory
 
 from config import get_client
 from content_based import ContentBasedRecommender
+from demo_data import DEMO_USERS, all_seed_users, user_requests
 from recombee_api_client.api_requests import (
     AddDetailView,
     AddRating,
     AddUser,
+    AddUserProperty,
     Batch,
+    DeleteUser,
+    GetUserValues,
     ListUserDetailViews,
     ListUserRatings,
+    ListUsers,
     RecommendItemsToUser,
     SetUserValues,
 )
@@ -28,6 +33,12 @@ PORT = int(os.getenv("PORT", "5050"))
 client = get_client()
 cbf = ContentBasedRecommender()
 
+# Proprietatea `name` e nouă: o creăm dacă lipsește (fără să blocăm pornirea).
+try:
+    client.send(AddUserProperty("name", "string"))
+except Exception:
+    pass
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__, static_folder=os.path.join(BASE_DIR, "static"), static_url_path="/static")
 
@@ -37,29 +48,9 @@ CUISINES = [
     "Mediterranean", "Fast Food", "Cafe", "Desserts", "Seafood",
 ]
 
-# Profilurile demonstrative (aceleași ca în versiunea Streamlit)
-USERS = {
-    "user_1": {
-        "name": "Alex", "tagline": "New Delhi • Cină & rezervări",
-        "city": "New Delhi", "price": 2, "cuisines": ["Italian", "Mediterranean"],
-        "booking": True, "delivery": False,
-    },
-    "user_2": {
-        "name": "Maria", "tagline": "New Delhi • Comandă acasă",
-        "city": "New Delhi", "price": 2, "cuisines": ["Italian", "Pizza"],
-        "booking": False, "delivery": True,
-    },
-    "user_3": {
-        "name": "Andrei", "tagline": "Makati City • Gourmet",
-        "city": "Makati City", "price": 3, "cuisines": ["Japanese", "Sushi"],
-        "booking": True, "delivery": False,
-    },
-    "user_cold_start": {
-        "name": "Cont nou", "tagline": "Cold start • fără istoric",
-        "city": "New Delhi", "price": 2, "cuisines": ["Italian"],
-        "booking": False, "delivery": False,
-    },
-}
+# Profilurile de prezentare (definite în demo_data.py, populate cu seed_demo.py).
+# Utilizatorii creați din interfață se citesc din Recombee (vezi /api/meta).
+USERS = {uid: dict(p) for uid, p in DEMO_USERS.items()}
 
 SCENARIOS = [
     {
@@ -71,6 +62,11 @@ SCENARIOS = [
         "id": "s2", "title": "Comandă acasă", "subtitle": "Livrare online + istoric colaborativ",
         "user": "user_2",
         "filters": {"city": "New Delhi", "price": 3, "booking": False, "delivery": True, "cuisine": "Toate"},
+    },
+    {
+        "id": "s4", "title": "Evoluția recomandărilor", "subtitle": "Apreciază 2–3 restaurante italiene și urmărește lista",
+        "user": "user_evolution",
+        "filters": {"city": "New Delhi", "price": 3, "booking": False, "delivery": False, "cuisine": "Toate"},
     },
     {
         "id": "s3", "title": "Utilizator nou", "subtitle": "Cold start + preferințe din chestionar",
@@ -93,6 +89,8 @@ def currency_abbr(raw):
     val = str(raw).strip()
     if val in CURRENCY_MAP:
         return CURRENCY_MAP[val]
+    if val.startswith("Pounds"):  # în CSV simbolul £ apare corupt („Pounds(��)”)
+        return "GBP"
     m = re.search(r"\(([^)]+)\)", val)
     return m.group(1).strip() if m else val[:4].upper()
 
@@ -142,8 +140,34 @@ def index():
     return send_from_directory(app.static_folder, "index.html")
 
 
+def profile_from_values(values, fallback=None):
+    """Profilul unui utilizator din proprietățile lui din Recombee."""
+    fb = fallback or {}
+    v = values or {}
+    city = v.get("city") or fb.get("city") or CITIES[0]
+    return {
+        "name": v.get("name") or fb.get("name") or "Utilizator",
+        "tagline": fb.get("tagline") or f"{city} • cont creat în aplicație",
+        "city": city,
+        "price": int(v.get("preferred_price_range") or fb.get("price") or 2),
+        "cuisines": as_list(v.get("preferred_cuisines")) or fb.get("cuisines", []),
+        "booking": fb.get("booking", False),
+        "delivery": fb.get("delivery", False),
+    }
+
+
 @app.get("/api/meta")
 def meta():
+    # Conturile create din interfață sunt persistate în Recombee → le recitim de acolo,
+    # ca să supraviețuiască unui restart al serverului.
+    try:
+        for u in client.send(ListUsers(return_properties=True, count=500)):
+            uid = u.get("userId")
+            if not uid or uid.startswith("sim_") or uid in DEMO_USERS or not u.get("name"):
+                continue
+            USERS[uid] = profile_from_values(u, USERS.get(uid))
+    except Exception:
+        pass  # fără conexiune: rămân doar utilizatorii de prezentare
     return jsonify({"cities": CITIES, "cuisines": CUISINES, "scenarios": SCENARIOS, "users": USERS})
 
 
@@ -162,7 +186,7 @@ def create_user():
             AddUser(clean_id),
             SetUserValues(
                 clean_id,
-                {"city": city, "preferred_price_range": price, "preferred_cuisines": cuisines},
+                {"name": name, "city": city, "preferred_price_range": price, "preferred_cuisines": cuisines},
                 cascade_create=True,
             ),
         ]))
@@ -232,6 +256,27 @@ def _batch_json(resp, idx, default):
         return default
 
 
+@app.post("/api/users/<user_id>/reset")
+def reset_user(user_id):
+    """Readuce utilizatorul la istoricul inițial (folosit în demo, între repetiții)."""
+    if user_id.startswith("sim_"):
+        return jsonify({"error": "Utilizatorii sintetici se resetează cu seed_demo.py."}), 400
+    seed = all_seed_users(cbf.items).get(user_id)
+    if seed is None:
+        p = USERS.get(user_id)
+        if not p:
+            return jsonify({"error": "Utilizator necunoscut."}), 404
+        seed = {"profile": {k: p[k] for k in ("name", "city", "price", "cuisines")}, "interactions": []}
+    try:
+        responses = client.send(Batch(user_requests(user_id, seed)))
+    except APIException as e:
+        return api_error(e)
+    failed = [r for r in responses[1:] if r.get("code") not in (200, 201)]  # [0] = DeleteUser
+    if failed:
+        return jsonify({"error": f"Resetare incompletă: {failed[0]}"}), 502
+    return jsonify({"ok": True, "interactions": len(seed["interactions"])})
+
+
 @app.post("/api/recommend")
 def recommend():
     data = request.get_json(force=True) or {}
@@ -256,6 +301,7 @@ def recommend():
             ),
             ListUserRatings(user),
             ListUserDetailViews(user),
+            GetUserValues(user),
         ]))
     except APIException as e:
         return api_error(e)
@@ -272,8 +318,9 @@ def recommend():
     n_interactions = len(ratings) + len(views)
     alpha = {"hybrid": alpha_for(n_interactions), "cf": 1.0, "cbf": 0.0}[mode]
 
-    # 2) Profil content-based
-    prof_src = USERS.get(user, {})
+    # 2) Profil content-based: preferințele stocate în Recombee (sursa de adevăr),
+    #    cu fallback pe profilul local dacă proprietățile lipsesc.
+    prof_src = profile_from_values(_batch_json(resp, 3, {}), USERS.get(user))
     profile = cbf.build_profile(prof_src.get("cuisines", []), liked)
     pref_price = prof_src.get("price") or filters.get("price") or 2
 

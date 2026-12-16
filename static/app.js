@@ -37,6 +37,8 @@ const state = {
   filters: { city: "New Delhi", cuisine: "Toate", price: 2, booking: false, delivery: false, discovery: false },
   scenario: null,
   mode: "hybrid",
+  alpha: null,
+  prev: null,   // instantaneu înainte de o apreciere, pentru comparația înainte/după
   recommId: null,
   items: [],
   liked: new Set(),
@@ -110,6 +112,7 @@ function renderUser() {
 }
 
 function setUser(id, applyPreset = true) {
+  hideEvo();
   state.user = id;
   state.liked.clear();
   const u = state.users[id];
@@ -142,6 +145,7 @@ function renderFilters() {
 }
 
 function changeFilter(patch) {
+  hideEvo();
   Object.assign(state.filters, patch);
   state.scenario = null;
   renderFilters();
@@ -185,6 +189,47 @@ function scoreBar(label, v, cls) {
   return `<div class="score-row"><span>${label}</span><div class="score-track"><div class="score-fill ${cls}" style="width:${pct}%"></div></div><b>${pct}</b></div>`;
 }
 
+// ---------- Evoluție (înainte / după) ----------
+function hideEvo() {
+  state.prev = null;
+  const b = $("#evoBanner");
+  if (b) b.hidden = true;
+}
+
+function showEvolution(prev, data) {
+  let fresh = 0, up = 0;
+  state.items.forEach((x, i) => {
+    if (!prev.ranks.has(x.id)) { x.delta = "new"; fresh++; }
+    else {
+      const d = prev.ranks.get(x.id) - i;
+      x.delta = d;
+      if (d > 0) up++;
+    }
+  });
+  const gone = [...prev.ranks.keys()].filter((id) => !state.items.some((x) => x.id === id)).length;
+  const alphaTxt = data.mode === "hybrid" && prev.alpha !== null && prev.alpha !== data.alpha
+    ? `<span class="evo-pill">α ${prev.alpha} → ${data.alpha}</span>` : "";
+  const b = $("#evoBanner");
+  b.innerHTML = `
+    <div class="evo-icon">📈</div>
+    <div>
+      <b>Ce s-a schimbat după ce ai apreciat „${esc(prev.liked.name)}”</b>
+      <div class="evo-stats">
+        <span class="evo-pill new">${fresh} noi în listă</span>
+        <span class="evo-pill up">${up} au urcat</span>
+        <span class="evo-pill">${gone} au ieșit</span>
+        ${alphaTxt}
+      </div>
+    </div>`;
+  b.hidden = false;
+}
+
+function deltaHTML(d) {
+  if (d === undefined || d === 0) return "";
+  if (d === "new") return `<span class="delta new">NOU</span>`;
+  return d > 0 ? `<span class="delta up">▲${d}</span>` : `<span class="delta down">▼${-d}</span>`;
+}
+
 function cardHTML(it, i) {
   const tags = it.cuisines.slice(0, 3).map((c) => `<span class="tag">${esc(c)}</span>`).join("")
     + (it.booking ? `<span class="tag green">Rezervare</span>` : "")
@@ -194,7 +239,7 @@ function cardHTML(it, i) {
   <article class="card" style="animation-delay:${i * 50}ms">
     <div style="position:relative">
       ${coverHTML(it, `data-open="${esc(it.id)}"`)}
-      <span class="rank">#${i + 1}</span>
+      <span class="rank">#${i + 1}${deltaHTML(it.delta)}</span>
       ${sourceHTML(it.source)}
       ${ratingHTML(it.rating)}
     </div>
@@ -248,6 +293,10 @@ async function load() {
       rating: Number(it.rating) || 0,
     }));
     state.recommId = data.recommId;
+    const prev = state.prev;
+    state.prev = null;
+    if (prev) showEvolution(prev, data);
+    state.alpha = data.alpha;
     $("#techReql").textContent = data.reql;
     $("#techDiscovery").textContent = data.discovery ? "activ (diversity 0.7 · rotation 0.8)" : "inactiv";
     $("#techRecomm").textContent = data.recommId || "—";
@@ -318,6 +367,11 @@ async function like(id) {
     await api("/api/like", { user: state.user, item: id, recommId: it.recommId });
     toast(`Preferință salvată pentru ${it.name}. Actualizăm lista…`);
     closeDrawer();
+    state.prev = {
+      ranks: new Map(state.items.map((x, i) => [x.id, i])),
+      alpha: state.alpha,
+      liked: it,
+    };
     setTimeout(load, 700);
   } catch (e) {
     state.liked.delete(id);
@@ -377,6 +431,22 @@ function bind() {
     const b = e.target.closest("[data-c]"); if (b) changeFilter({ cuisine: b.dataset.c });
   });
 
+  $("#resetBtn").addEventListener("click", async () => {
+    const u = state.users[state.user];
+    const btn = $("#resetBtn");
+    btn.disabled = true;
+    try {
+      const r = await api(`/api/users/${encodeURIComponent(state.user)}/reset`, {});
+      state.liked.clear();
+      hideEvo();
+      toast(`Istoricul lui ${u ? u.name : state.user} a fost resetat (${r.interactions} interacțiuni inițiale)`);
+      load();
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
   $("#techToggle").addEventListener("click", () => { $("#techPanel").hidden = !$("#techPanel").hidden; });
 
   $("#grid").addEventListener("click", (e) => {

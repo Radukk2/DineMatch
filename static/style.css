@@ -371,3 +371,22 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .score-fill.cf { background: #3b82f6; }
 .score-fill.cbf { background: #14b8a6; }
 .score-fill.hy { background: var(--accent); }
+
+/* ---------- Evoluție & reset ---------- */
+.head-actions { display: flex; gap: 4px; }
+.link-btn[disabled] { opacity: .5; pointer-events: none; }
+.evo {
+  display: flex; gap: 14px; align-items: center; padding: 14px 18px; margin-bottom: 16px;
+  border-radius: 14px; background: #eef6ff; border: 1px solid #cfe2fb; animation: rise .3s;
+}
+.evo-icon { font-size: 26px; }
+.evo b { font-size: 14.5px; }
+.evo-stats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.evo-pill { font-size: 12.5px; font-weight: 600; padding: 3px 10px; border-radius: 999px; background: #fff; color: var(--ink-2); }
+.evo-pill.new { color: #7c3aed; }
+.evo-pill.up { color: var(--green); }
+.rank { display: inline-flex; gap: 6px; align-items: center; }
+.delta { font-size: 11px; font-weight: 800; }
+.delta.up { color: var(--green); }
+.delta.down { color: #b91c1c; }
+.delta.new { color: #7c3aed; }

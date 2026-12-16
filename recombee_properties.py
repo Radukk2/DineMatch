@@ -17,6 +17,7 @@ PATH_DATASET = 'Dataset.csv'
 PROPRIETATI_CATALOG = [
     {"csv_col": "Restaurant Name", "name": "Restaurant_Name", "type": "string"},
     {"csv_col": "City", "name": "City", "type": "string"},
+    {"csv_col": "Address", "name": "Address", "type": "string"},
     {"csv_col": "Locality", "name": "Locality", "type": "string"},
     {"csv_col": "Cuisines", "name": "Cuisines", "type": "set"},
     {"csv_col": "Average Cost for two", "name": "Average_Cost_for_two", "type": "int"},
@@ -26,6 +27,7 @@ PROPRIETATI_CATALOG = [
     {"csv_col": "Votes", "name": "Votes", "type": "int"},
     {"csv_col": "Has Table booking", "name": "Has_Table_booking", "type": "boolean"},
     {"csv_col": "Has Online delivery", "name": "Has_Online_delivery", "type": "boolean"},
+    {"csv_col": "Country Code", "name": "Country_Code", "type": "int"},
 ]
 
 

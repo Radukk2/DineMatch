@@ -81,7 +81,9 @@ class ContentBasedRecommender:
         max_log_votes = max(math.log1p(it["votes"]) for it in self.items.values()) or 1.0
         for it in self.items.values():
             v, r = it["votes"], it["rating"]
-            bayes = ((v * r + PRIOR_VOTES * mean_rating) / (v + PRIOR_VOTES)) / 5.0
+            # Rating 0 înseamnă „Not rated” (nu nota 0): ignorăm voturile în medie
+            v_rated = v if r > 0 else 0
+            bayes = ((v_rated * r + PRIOR_VOTES * mean_rating) / (v_rated + PRIOR_VOTES)) / 5.0
             confidence = math.log1p(v) / max_log_votes  # cât de cunoscut e restaurantul
             # Calitate = rating bayesian + încredere (un 4.0 din 3000 de voturi > un 4.0 din 2)
             it["quality"] = 0.5 * bayes + 0.5 * confidence
