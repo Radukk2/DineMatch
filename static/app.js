@@ -36,6 +36,7 @@ const state = {
   user: "user_1",
   filters: { city: "New Delhi", cuisine: "Toate", price: 2, booking: false, delivery: false, discovery: false },
   scenario: null,
+  mode: "hybrid",
   recommId: null,
   items: [],
   liked: new Set(),
@@ -134,6 +135,7 @@ function renderFilters() {
   $("#bookingToggle").setAttribute("aria-pressed", f.booking);
   $("#deliveryToggle").setAttribute("aria-pressed", f.delivery);
   $("#discoveryToggle").setAttribute("aria-pressed", Boolean(f.discovery));
+  document.querySelectorAll("#modeSeg [data-m]").forEach((b) => b.classList.toggle("on", b.dataset.m === state.mode));
   $("#cuisineRow").innerHTML = ["Toate", ...state.meta.cuisines].map((c) =>
     `<button class="chip ${c === f.cuisine ? "on" : ""}" data-c="${esc(c)}">${CUISINE_ICON[c] || "🍽️"} ${esc(c)}</button>`).join("");
   document.querySelectorAll(".scenario").forEach((el) => el.classList.toggle("active", el.dataset.id === state.scenario));
@@ -169,6 +171,20 @@ function renderSkeleton() {
   $("#resultCount").textContent = "";
 }
 
+const SOURCE_LABEL = {
+  cf: ["👥", "Colaborativ"],
+  cbf: ["🧩", "Conținut"],
+  both: ["⚡", "Hibrid"],
+};
+function sourceHTML(src) {
+  const s = SOURCE_LABEL[src];
+  return s ? `<span class="source source-${src}">${s[0]} ${s[1]}</span>` : "";
+}
+function scoreBar(label, v, cls) {
+  const pct = Math.round((Number(v) || 0) * 100);
+  return `<div class="score-row"><span>${label}</span><div class="score-track"><div class="score-fill ${cls}" style="width:${pct}%"></div></div><b>${pct}</b></div>`;
+}
+
 function cardHTML(it, i) {
   const tags = it.cuisines.slice(0, 3).map((c) => `<span class="tag">${esc(c)}</span>`).join("")
     + (it.booking ? `<span class="tag green">Rezervare</span>` : "")
@@ -179,12 +195,14 @@ function cardHTML(it, i) {
     <div style="position:relative">
       ${coverHTML(it, `data-open="${esc(it.id)}"`)}
       <span class="rank">#${i + 1}</span>
+      ${sourceHTML(it.source)}
       ${ratingHTML(it.rating)}
     </div>
     <div class="card-body">
       <h3 class="card-title" data-open="${esc(it.id)}">${esc(it.name)}</h3>
       <div class="loc">📍 ${esc(loc || "—")}</div>
       <div class="tags">${tags || '<span class="tag">Specific variat</span>'}</div>
+      <p class="reason">${esc((it.reasons || [])[0] || "")}</p>
       <div class="facts">
         <span>${priceHTML(it.price_range)}</span>
         <span><b>${fmt(it.avg_cost)}</b> ${esc(it.currency)} / 2 pers.</span>
@@ -220,7 +238,7 @@ async function load() {
   renderSkeleton();
   $("#techUser").textContent = state.user;
   try {
-    const data = await api("/api/recommend", { user: state.user, filters: state.filters, count: 9, discovery: state.filters.discovery });
+    const data = await api("/api/recommend", { user: state.user, filters: state.filters, count: 9, discovery: state.filters.discovery, mode: state.mode });
     if (seq !== state.reqSeq) return;
     state.items = (data.items || []).map((it) => ({
       ...it,
@@ -233,6 +251,10 @@ async function load() {
     $("#techReql").textContent = data.reql;
     $("#techDiscovery").textContent = data.discovery ? "activ (diversity 0.7 · rotation 0.8)" : "inactiv";
     $("#techRecomm").textContent = data.recommId || "—";
+    const modeName = { hybrid: "hibrid ponderat", cf: "colaborativ (Recombee · recombee:personal)", cbf: "content-based (local, TF-IDF pe bucătării)" }[data.mode];
+    $("#techMode").textContent = data.mode === "hybrid"
+      ? `${modeName} · α = ${data.alpha} (CF) / ${(1 - data.alpha).toFixed(2)} (conținut) · ${data.interactions} interacțiuni${data.alpha === 0 ? " → cold start, doar conținut" : ""}`
+      : modeName;
     renderResults();
   } catch (e) {
     if (seq !== state.reqSeq) return;
@@ -259,6 +281,11 @@ function openDrawer(id) {
         <div class="stat"><div class="stat-v">${fmt(it.votes)}</div><div class="stat-l">recenzii</div></div>
         <div class="stat"><div class="stat-v">${priceHTML(it.price_range)}</div><div class="stat-l">nivel preț</div></div>
       </div>
+      <div class="why">
+        <p class="why-title">De ce ți-l recomandăm</p>
+        ${(it.reasons || []).map((r) => `<p class="why-reason">• ${esc(r)}</p>`).join("")}
+        ${it.scores ? scoreBar("Colaborativ", it.scores.cf, "cf") + scoreBar("Conținut", it.scores.cbf, "cbf") + scoreBar("Hibrid", it.scores.hybrid, "hy") : ""}
+      </div>
       <div class="info-row"><span class="ic">📍</span><div>${esc(it.address || "Adresă indisponibilă")}<small>${esc(loc)}</small></div></div>
       <div class="info-row"><span class="ic">💳</span><div>${fmt(it.avg_cost)} ${esc(it.currency)}<small>cost estimat pentru 2 persoane</small></div></div>
       <div class="info-row"><span class="ic">📅</span><div>${it.booking ? "Acceptă rezervări" : "Fără rezervări"}<small>rezervare masă</small></div></div>
@@ -271,7 +298,7 @@ function openDrawer(id) {
   $("#drawer").classList.add("open");
   $("#drawer").setAttribute("aria-hidden", "false");
 
-  api("/api/view", { user: state.user, item: id, recommId: state.recommId })
+  api("/api/view", { user: state.user, item: id, recommId: it.recommId })
     .then(() => toast(`Vizualizare înregistrată: ${it.name}`))
     .catch((e) => toast(e.message, true));
 }
@@ -288,7 +315,7 @@ async function like(id) {
   state.liked.add(id);
   document.querySelectorAll(`[data-like="${CSS.escape(id)}"]`).forEach((b) => b.classList.add("liked"));
   try {
-    await api("/api/like", { user: state.user, item: id, recommId: state.recommId });
+    await api("/api/like", { user: state.user, item: id, recommId: it.recommId });
     toast(`Preferință salvată pentru ${it.name}. Actualizăm lista…`);
     closeDrawer();
     setTimeout(load, 700);
@@ -339,6 +366,13 @@ function bind() {
   $("#bookingToggle").addEventListener("click", () => changeFilter({ booking: !state.filters.booking }));
   $("#deliveryToggle").addEventListener("click", () => changeFilter({ delivery: !state.filters.delivery }));
   $("#discoveryToggle").addEventListener("click", () => changeFilter({ discovery: !state.filters.discovery }));
+  $("#modeSeg").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-m]");
+    if (!b || b.dataset.m === state.mode) return;
+    state.mode = b.dataset.m;
+    renderFilters();
+    load();
+  });
   $("#cuisineRow").addEventListener("click", (e) => {
     const b = e.target.closest("[data-c]"); if (b) changeFilter({ cuisine: b.dataset.c });
   });

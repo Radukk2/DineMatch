@@ -1,15 +1,13 @@
 import pandas as pd
-from recombee_api_client.api_client import RecombeeClient, Region
+from config import RECOMBEE_DB_ID as DB_NAME, get_client
 from recombee_api_client.api_requests import AddItemProperty, ListItemProperties
 from recombee_api_client.exceptions import APIException
 
 # TODO 1: Configurare credentiale Recombee
-# Introduceti datele din contul vostru (Settings -> API Logins in Recombee Admin UI)
-DB_NAME = 'dinematch-dev'
-PRIVATE_TOKEN = 'REDACTED'
+# Cheia se citeste din .env (vezi config.py si .env.example)
 
 # Initializarea clientului Recombee
-client = RecombeeClient(DB_NAME, PRIVATE_TOKEN, region=Region.EU_WEST)
+client = get_client()
 
 # TODO 2: Configurare dataset propriu
 PATH_DATASET = 'Dataset.csv'

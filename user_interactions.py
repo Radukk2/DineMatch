@@ -1,6 +1,6 @@
 import os
 import pandas as pd
-from recombee_api_client.api_client import RecombeeClient, Region
+from config import RECOMBEE_DB_ID as DB_NAME, get_client
 from recombee_api_client.api_requests import (
     AddDetailView,
     AddRating,
@@ -9,11 +9,9 @@ from recombee_api_client.api_requests import (
 )
 
 # 1. Configurare client Recombee (aceleași credențiale ca la pasul anterior)
-DB_NAME = 'dinematch-dev'
-PRIVATE_TOKEN = 'REDACTED'
 
 # Ajustează regiunea dacă workspace-ul tău este în altă zonă
-client = RecombeeClient(DB_NAME, PRIVATE_TOKEN, region=Region.EU_WEST)
+client = get_client()
 
 # 2. Încarcă dataset-ul tău de restaurante pentru a lua ID-uri reale
 df_restaurants = pd.read_csv("restaurants_clean.csv")  # înlocuiește cu calea fișierului tău

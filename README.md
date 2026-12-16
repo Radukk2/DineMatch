@@ -18,12 +18,14 @@ Workspace-ul este deja populat în cloud:
 * **Region:** `EU_WEST`
 * **Dashboard:** [Recombee Admin UI](https://www.recombee.com/)
 
-Opțional, poți suprascrie credențialele prin variabile de mediu înainte de pornire:
+Cheile **nu** stau în cod. Toate scripturile le citesc prin `config.py` din fișierul local `.env` (ignorat de Git):
 
 ```bash
-export RECOMBEE_DB_ID="dinematch-dev"
-export RECOMBEE_PRIVATE_TOKEN="<token>"
+cp .env.example .env
+# apoi completează RECOMBEE_PRIVATE_TOKEN în .env
 ```
+
+Tokenul se ia din Recombee Admin UI → *Settings → API ID & Tokens*.
 
 ## 3. Pornire aplicație
 
@@ -47,7 +49,9 @@ Versiunea veche (Streamlit) rămâne disponibilă: `streamlit run app.py` → `h
 
 ## 4. Structura proiectului (unde modifici)
 
-* **`server.py`** — server Flask: endpoint-uri `/api/recommend`, `/api/view`, `/api/like`, `/api/users`; construiește filtrul `ReQL` și apelează Recombee.
+* **`server.py`** — server Flask: endpoint-uri `/api/recommend`, `/api/view`, `/api/like`, `/api/users`; construiește filtrul `ReQL`, apelează Recombee și combină rezultatele (sistemul hibrid).
+* **`content_based.py`** — componenta content-based, calculată local pe `Dataset.csv`.
+* **`config.py`** — citește cheile din `.env` și creează clientul Recombee.
 * **`static/`** — interfața web (`index.html`, `style.css`, `app.js`), fără pas de build.
 * **`app.py`** — interfața veche Streamlit, filtrele contextuale (`ReQL`), onboarding-ul de cold start și trimiterea interacțiunilor live (`AddDetailView`, `AddRating`).
 * **`user_interactions.py`** — script de populare utilizatori de test (`user_1`..`user_3`, `user_cold_start`) și interacțiuni sintetice.
@@ -61,3 +65,19 @@ Din panoul **Scenarii din prezentare** (dreapta sus) poți testa direct:
 3. **Utilizator nou (Cold Start):** profil fără istoric + chestionar de preferințe culinare
 
 Butonul **Sub capotă** (deasupra listei) afișează utilizatorul activ, filtrul ReQL trimis și `recommId`-ul — util la prezentare.
+
+## 6. Cum funcționează recomandările (sistem hibrid)
+
+Din interfață, la **Algoritm**, se poate alege una din trei variante:
+
+| Mod | Ce face |
+|---|---|
+| **Colaborativ** | Doar Recombee (`RecommendItemsToUser`, logic `recombee:personal`), învățat din interacțiuni (vizualizări + aprecieri). |
+| **Conținut** | Doar `content_based.py`: vector TF-IDF pe bucătării pentru fiecare restaurant, profil al utilizatorului din chestionar + restaurantele apreciate, scor = 0.6·similaritate cosinus + 0.1·potrivire buget + 0.3·calitate (rating bayesian + număr de voturi). |
+| **Hibrid** (implicit) | Hibrid ponderat: `scor = α·CF + (1−α)·conținut`. α crește cu numărul de interacțiuni ale utilizatorului (`0.2 + 0.1·n`, maxim 0.6). Fără istoric (cold start) α = 0, deci sistemul trece automat pe conținut. |
+
+Fiecare card arată sursa (👥 Colaborativ, 🧩 Conținut, ⚡ Hibrid) și motivul recomandării. În panoul de detalii apar scorurile celor două componente.
+
+**Mod descoperire (long tail):** în Recombee folosește `diversity` + `rotation_rate`, iar în componenta de conținut înlocuiește calitatea cu noutatea (restaurante cu puține voturi).
+
+Notă: chiar și fără parametrul `logic`, Recombee folosește implicit `recombee:default`, care este el însuși un ansamblu de filtrare colaborativă și modele content-based (cu fallback pe popularitate). Hibridul de mai sus face combinarea explicită și controlabilă.

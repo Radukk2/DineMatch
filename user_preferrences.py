@@ -1,6 +1,6 @@
 import re
 import pandas as pd
-from recombee_api_client.api_client import RecombeeClient, Region
+from config import RECOMBEE_DB_ID as DB_NAME, get_client
 from recombee_api_client.api_requests import (
     AddDetailView,
     AddRating,
@@ -12,11 +12,9 @@ from recombee_api_client.api_requests import (
 )
 from recombee_api_client.exceptions import APIException
 
-DB_NAME = "dinematch-dev"
-PRIVATE_TOKEN = "REDACTED"
 PATH_DATASET = "Dataset.csv"
 
-client = RecombeeClient(DB_NAME, PRIVATE_TOKEN, region=Region.EU_WEST)
+client = get_client()
 
 
 def normalize_item_id(raw_id) -> str:

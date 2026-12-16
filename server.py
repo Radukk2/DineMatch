@@ -6,26 +6,27 @@ import threading
 import webbrowser
 
 from flask import Flask, jsonify, request, send_from_directory
-from recombee_api_client.api_client import RecombeeClient, Region
+
+from config import get_client
+from content_based import ContentBasedRecommender
 from recombee_api_client.api_requests import (
     AddDetailView,
     AddRating,
     AddUser,
     Batch,
+    ListUserDetailViews,
+    ListUserRatings,
     RecommendItemsToUser,
     SetUserValues,
 )
+from recombee_api_client.inputs.logic import Logic
 from recombee_api_client.exceptions import APIException
 
-# --- Configurare Recombee ---
-DB_NAME = os.getenv("RECOMBEE_DB_ID", "dinematch-dev")
-PRIVATE_TOKEN = os.getenv(
-    "RECOMBEE_PRIVATE_TOKEN",
-    "REDACTED",
-)
+# --- Configurare Recombee (cheia vine din .env, vezi config.py) ---
 PORT = int(os.getenv("PORT", "5050"))
 
-client = RecombeeClient(DB_NAME, PRIVATE_TOKEN, region=Region.EU_WEST)
+client = get_client()
+cbf = ContentBasedRecommender()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__, static_folder=os.path.join(BASE_DIR, "static"), static_url_path="/static")
@@ -175,6 +176,62 @@ def create_user():
     return jsonify({"id": clean_id, "user": USERS[clean_id]})
 
 
+# --- Sistem hibrid ---------------------------------------------------------
+#
+# Componenta colaborativă (CF): Recombee, logic `recombee:personal`, învățată din
+#   interacțiunile utilizatorilor (vizualizări + aprecieri).
+# Componenta content-based (CBF): content_based.py, pe atributele restaurantelor
+#   și profilul utilizatorului (chestionar + restaurante apreciate).
+# Combinare: hibrid ponderat  score = α·CF + (1-α)·CBF, unde α crește cu numărul
+#   de interacțiuni ale utilizatorului. Fără istoric (cold start) α = 0, adică
+#   sistemul trece automat pe content-based (hibrid de tip „switching”).
+
+CF_CANDIDATES = 40
+MODES = ("hybrid", "cf", "cbf")
+
+
+def alpha_for(n_interactions: int) -> float:
+    if n_interactions <= 0:
+        return 0.0
+    return round(min(0.6, 0.2 + 0.1 * n_interactions), 2)
+
+
+def item_payload(item_id, recombee_values=None):
+    """Proprietățile unui restaurant: din Dataset.csv, cu fallback pe Recombee."""
+    local = cbf.items.get(item_id)
+    if local:
+        return {
+            "id": item_id, "name": local["name"], "city": local["city"],
+            "locality": local["locality"], "address": local["address"],
+            "cuisines": local["cuisines"], "price_range": local["price_range"],
+            "avg_cost": local["avg_cost"], "currency": currency_abbr(local["currency_raw"]),
+            "rating": local["rating"], "votes": local["votes"],
+            "booking": local["booking"], "delivery": local["delivery"],
+        }
+    p = recombee_values or {}
+    return {
+        "id": item_id,
+        "name": p.get("Restaurant_Name") or f"Restaurant #{item_id}",
+        "city": p.get("City") or "", "locality": p.get("Locality") or "",
+        "address": p.get("Address") or "", "cuisines": as_list(p.get("Cuisines")),
+        "price_range": as_number(p.get("Price_range"), int),
+        "avg_cost": as_number(p.get("Average_Cost_for_two"), int),
+        "currency": currency_abbr(p.get("Currency")),
+        "rating": as_number(p.get("Aggregate_rating"), float),
+        "votes": as_number(p.get("Votes"), int),
+        "booking": bool(p.get("Has_Table_booking")),
+        "delivery": bool(p.get("Has_Online_delivery")),
+    }
+
+
+def _batch_json(resp, idx, default):
+    try:
+        r = resp[idx]
+        return r.get("json", default) if r.get("code") in (200, 201) else default
+    except (IndexError, AttributeError, TypeError):
+        return default
+
+
 @app.post("/api/recommend")
 def recommend():
     data = request.get_json(force=True) or {}
@@ -182,44 +239,103 @@ def recommend():
     filters = data.get("filters") or {}
     count = max(1, min(int(data.get("count", 9)), 30))
     discovery = bool(data.get("discovery"))
+    mode = data.get("mode") if data.get("mode") in MODES else "hybrid"
     reql = build_reql(filters)
 
     # Modul "descoperire" scoate la suprafață restaurantele din long tail:
-    # diversity crește varietatea rezultatelor, iar rotation_rate penalizează
-    # itemii deja afișați recent utilizatorului, reducând dominația celor populare.
-    extra = {}
-    if discovery:
-        extra = {"diversity": 0.7, "rotation_rate": 0.8, "rotation_time": 3600}
+    # în Recombee prin diversity + rotation, în CBF prin scorul de noutate.
+    extra = {"diversity": 0.7, "rotation_rate": 0.8, "rotation_time": 3600} if discovery else {}
 
+    # 1) Un singur apel Batch: recomandări CF + istoricul utilizatorului
     try:
-        resp = client.send(RecommendItemsToUser(
-            user, count, filter=reql, return_properties=True, cascade_create=True,
-            **extra,
-        ))
+        resp = client.send(Batch([
+            RecommendItemsToUser(
+                user, CF_CANDIDATES if mode == "hybrid" else count,
+                filter=reql, return_properties=True, cascade_create=True,
+                logic=Logic(name="recombee:personal"), **extra,
+            ),
+            ListUserRatings(user),
+            ListUserDetailViews(user),
+        ]))
     except APIException as e:
         return api_error(e)
 
+    cf_resp = _batch_json(resp, 0, {})
+    ratings = _batch_json(resp, 1, []) or []
+    views = _batch_json(resp, 2, []) or []
+    recomm_id = cf_resp.get("recommId")
+    cf_list = cf_resp.get("recomms", [])
+
+    liked = {}
+    for r in ratings:
+        liked[str(r.get("itemId"))] = max(liked.get(str(r.get("itemId")), -1.0), float(r.get("rating", 0)))
+    n_interactions = len(ratings) + len(views)
+    alpha = {"hybrid": alpha_for(n_interactions), "cf": 1.0, "cbf": 0.0}[mode]
+
+    # 2) Profil content-based
+    prof_src = USERS.get(user, {})
+    profile = cbf.build_profile(prof_src.get("cuisines", []), liked)
+    pref_price = prof_src.get("price") or filters.get("price") or 2
+
+    # 3) Scoruri
+    cf_scores, cf_values = {}, {}
+    n_cf = len(cf_list)
+    for rank, it in enumerate(cf_list):
+        cf_scores[it["id"]] = 1.0 - rank / max(n_cf, 1)   # scor din poziție, în [0, 1]
+        cf_values[it["id"]] = it.get("values") or {}
+
+    candidates = set(cf_scores)
+    if mode != "cf":
+        exclude = {i for i, r in liked.items() if r > 0}
+        for _, it in cbf.recommend(profile, pref_price, filters, CF_CANDIDATES, exclude, discovery):
+            candidates.add(it["id"])
+
+    cbf_raw = {}
+    for item_id in candidates:
+        local = cbf.items.get(item_id)
+        cbf_raw[item_id] = cbf.score_item(local, profile, pref_price, discovery) if local else 0.0
+    max_cbf = max(cbf_raw.values(), default=0) or 1.0
+
+    rows = []
+    for item_id in candidates:
+        cf_s = cf_scores.get(item_id, 0.0)
+        cbf_s = cbf_raw[item_id] / max_cbf
+        final = alpha * cf_s + (1 - alpha) * cbf_s
+        rows.append((final, cf_s, cbf_s, item_id))
+
+    if mode == "cf":
+        rows.sort(key=lambda r: -r[1])
+    else:
+        rows.sort(key=lambda r: -r[0])
+
     items = []
-    for it in resp.get("recomms", []):
-        p = it.get("values") or {}
-        items.append({
-            "id": it["id"],
-            "name": p.get("Restaurant_Name") or f"Restaurant #{it['id']}",
-            "city": p.get("City") or "",
-            "locality": p.get("Locality") or "",
-            "address": p.get("Address") or "",
-            "cuisines": as_list(p.get("Cuisines")),
-            "price_range": as_number(p.get("Price_range"), int),
-            "avg_cost": as_number(p.get("Average_Cost_for_two"), int),
-            "currency": currency_abbr(p.get("Currency")),
-            "rating": as_number(p.get("Aggregate_rating"), float),
-            "votes": as_number(p.get("Votes"), int),
-            "booking": bool(p.get("Has_Table_booking")),
-            "delivery": bool(p.get("Has_Online_delivery")),
+    for final, cf_s, cbf_s, item_id in rows[:count]:
+        payload = item_payload(item_id, cf_values.get(item_id))
+        local = cbf.items.get(item_id)
+        matched = cbf.explain(local, profile) if local else []
+        in_cf = item_id in cf_scores
+        source = "both" if in_cf and cbf_s >= 0.5 and alpha < 1 else ("cf" if in_cf else "cbf")
+        if mode == "cf":
+            source = "cf"
+        reasons = []
+        if matched and mode != "cf":
+            reasons.append("Se potrivește cu gusturile tale: " + ", ".join(matched))
+        if in_cf and alpha > 0:
+            reasons.append("Utilizatori cu gusturi asemănătoare l-au apreciat")
+        if not reasons:
+            reasons.append("Popular și bine cotat în zona aleasă")
+        payload.update({
+            "recommId": recomm_id if in_cf else None,
+            "source": source,
+            "scores": {"cf": round(cf_s, 3), "cbf": round(cbf_s, 3), "hybrid": round(final, 3)},
+            "reasons": reasons,
         })
+        items.append(payload)
+
     return jsonify({
-        "recommId": resp.get("recommId"), "reql": reql,
-        "discovery": discovery, "items": items,
+        "recommId": recomm_id, "reql": reql, "discovery": discovery,
+        "mode": mode, "alpha": alpha, "interactions": n_interactions,
+        "cfCount": n_cf, "items": items,
     })
 
 
@@ -229,10 +345,12 @@ def _interaction(kind):
     if not user or not item:
         return jsonify({"error": "Lipsește user sau item."}), 400
     try:
+        # recommId se trimite doar pentru itemii veniți din Recombee
+        extra = {"recomm_id": recomm_id} if recomm_id else {}
         if kind == "view":
-            client.send(AddDetailView(user, item, recomm_id=recomm_id, cascade_create=True))
+            client.send(AddDetailView(user, item, cascade_create=True, **extra))
         else:
-            client.send(AddRating(user, item, 1.0, recomm_id=recomm_id, cascade_create=True))
+            client.send(AddRating(user, item, 1.0, cascade_create=True, **extra))
     except APIException as e:
         return api_error(e)
     return jsonify({"ok": True})
